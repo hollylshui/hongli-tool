@@ -800,14 +800,14 @@ tr:hover td { background: var(--hover); }
   <div id="tab-yield" class="tab-content">
     <div class="card">
       <div class="card-title">🎯 目标股息率买入股价</div>
-      <p class="hint" style="margin-bottom:16px;">根据“设置”中的年分红（元/10份）自动计算。绿色标记表示当前股价已达到对应股息率。可直接在“当前股价”列修改价格并自动保存。</p>
+      <p class="hint" style="margin-bottom:16px;">根据“设置”中的<b>年分红（元/份）</b>自动计算。绿色标记表示当前股价已达到对应股息率。可直接在“当前股价”列修改价格并自动保存。</p>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>代码</th>
               <th>名称</th>
-              <th>年分红<br>(元/10份)</th>
+              <th>年分红<br>(元/份)</th>
               <th>当前股价</th>
               <th>当前股息率</th>
               <th>目标价<br>3%</th>
@@ -911,7 +911,7 @@ tr:hover td { background: var(--hover); }
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>代码</th><th>名称</th><th>年分红（元/10份）</th><th>链接</th><th>当前价</th><th>操作</th></tr>
+            <tr><th>代码</th><th>名称</th><th>年分红（元/份）</th><th>链接</th><th>当前价</th><th>操作</th></tr>
           </thead>
           <tbody id="fundSettingsTable"></tbody>
         </table>
@@ -932,8 +932,8 @@ tr:hover td { background: var(--hover); }
             <input type="text" id="newFundName" placeholder="如 上证红利ETF">
           </div>
           <div>
-            <label>年分红（元/10份，选填）</label>
-            <input type="number" id="newFundDiv" step="0.001" min="0" placeholder="如 3.00">
+            <label>年分红（元/份，选填）</label>
+            <input type="number" id="newFundDiv" step="0.001" min="0" placeholder="如 0.30">
           </div>
           <div>
             <label>当前价（选填）</label>
@@ -1026,14 +1026,18 @@ tr:hover td { background: var(--hover); }
 'use strict';
 
 const STORAGE_KEY = 'hongliProState';
+// 数据版本：v5 起 annualDividend 统一为「每份年分红（元/份）」。
+// 旧版历史：v4 及更早（2026-10-16 之前）为「元/10份」；10-16 的 v5 起改为「元/份」；
+// 11-30 的回退版本误把「元/份」当「元/10份」显示并把 version 写回 4（数值未变）。
+const DATA_VERSION = 5;
 const LEGACY_KEYS = ['hongliTool', 'hongli_data', 'dividendTool', 'hongliPro'];
 
 const DEFAULT_FUNDS = {
-  '510880': { id: '510880', name: '上证红利ETF', shares: 0, avgCost: 0, annualDividend: 3.00, link: 'https://fund.eastmoney.com/510880.html' },
-  '515180': { id: '515180', name: '中证红利ETF', shares: 0, avgCost: 0, annualDividend: 0.80, link: 'https://fund.eastmoney.com/515180.html' },
-  '512890': { id: '512890', name: '红利低波ETF', shares: 0, avgCost: 0, annualDividend: 0.50, link: 'https://fund.eastmoney.com/512890.html' },
-  '510300': { id: '510300', name: '沪深300ETF', shares: 0, avgCost: 0, annualDividend: 1.00, link: 'https://fund.eastmoney.com/510300.html' },
-  '159915': { id: '159915', name: '创业板ETF', shares: 0, avgCost: 0, annualDividend: 0.20, link: 'https://fund.eastmoney.com/159915.html' }
+  '510880': { id: '510880', name: '上证红利ETF', shares: 0, avgCost: 0, annualDividend: 0.30, link: 'https://fund.eastmoney.com/510880.html' },
+  '515180': { id: '515180', name: '中证红利ETF', shares: 0, avgCost: 0, annualDividend: 0.08, link: 'https://fund.eastmoney.com/515180.html' },
+  '512890': { id: '512890', name: '红利低波ETF', shares: 0, avgCost: 0, annualDividend: 0.05, link: 'https://fund.eastmoney.com/512890.html' },
+  '510300': { id: '510300', name: '沪深300ETF', shares: 0, avgCost: 0, annualDividend: 0.10, link: 'https://fund.eastmoney.com/510300.html' },
+  '159915': { id: '159915', name: '创业板ETF', shares: 0, avgCost: 0, annualDividend: 0.02, link: 'https://fund.eastmoney.com/159915.html' }
 };
 const DEFAULT_PRICES = {
   '510880': 3.20, '515180': 1.50, '512890': 1.00, '510300': 4.00, '159915': 2.50
@@ -1051,7 +1055,7 @@ let sortDir = 'desc';
 
 function createDefaultState() {
   return {
-    version: 4,
+    version: DATA_VERSION,
     initialCapital: 0,
     cash: 0,
     funds: JSON.parse(JSON.stringify(DEFAULT_FUNDS)),
@@ -1102,16 +1106,40 @@ function save() {
   } catch (e) { console.warn('保存失败', e); }
 }
 
-function migrateFundsFromOldVersion(data) {
-  if (data.funds && typeof data.funds === 'object') {
-    for (const id in data.funds) {
-      const fund = data.funds[id];
-      if (fund && typeof fund.annualDividend === 'number' && fund.annualDividend > 0) {
-        fund.annualDividend = fund.annualDividend * 10;
-      }
+// ------- 分红单位迁移（统一为「元/份」） -------
+// 历史口径：
+//   v3 及更早：元/份
+//   v4（2026-10-16 之前）：元/10份
+//   v5（2026-10-16 ~ 2026-11-30）：元/份
+//   11-30 回退版本：误按「元/10份」显示，并把 state.version 写回 4，
+//                  但它不会改动 annualDividend 的数值，所以带 indexRules 的 version=4
+//                  数据里其实仍是「元/份」。
+function normalizeDividendUnits(st) {
+  const ver = Number(st.version) || 0;
+  if (ver >= 5) return; // 已是元/份
+  const writtenByRegression = (ver === 4) && Object.prototype.hasOwnProperty.call(st, 'indexRules');
+  const funds = st.funds || {};
+  const prices = st.prices || {};
+
+  for (const id in funds) {
+    const f = funds[id];
+    if (!f || typeof f.annualDividend !== 'number' || !isFinite(f.annualDividend) || f.annualDividend <= 0) continue;
+
+    let per10;
+    if (writtenByRegression) {
+      // 值沿用 v5（元/份）。正常标的的隐含股息率不会超过 30%，
+      // 只有确实按「元/10份」存的数据才会异常偏高，这时才换算。
+      const price = Number(prices[id]) || 0;
+      const impliedYield = price > 0 ? (f.annualDividend / price * 100) : 0;
+      per10 = impliedYield > 30;
+    } else if (ver === 4) {
+      per10 = true;  // 真正的旧版 v4：元/10份
+    } else {
+      per10 = false; // v3 及更早：元/份
     }
+
+    if (per10) f.annualDividend = round3(f.annualDividend / 10);
   }
-  return data;
 }
 
 function mergeFunds(savedFunds) {
@@ -1133,11 +1161,9 @@ function loadState() {
     try {
       const p = JSON.parse(saved);
       if (p && p.funds && typeof p.cash === 'number') {
-        if (!p.version || p.version < 4) {
-          migrateFundsFromOldVersion(p);
-        }
+        normalizeDividendUnits(p);
         state = {
-          version: 4,
+          version: DATA_VERSION,
           initialCapital: typeof p.initialCapital === 'number' ? p.initialCapital : 0,
           cash: p.cash,
           funds: mergeFunds(p.funds),
@@ -1169,7 +1195,7 @@ function loadState() {
             if (typeof item.shares === 'number') s.funds[id].shares = item.shares;
             if (typeof item.avgCost === 'number') s.funds[id].avgCost = item.avgCost;
             if (typeof item.cost === 'number') s.funds[id].avgCost = item.cost;
-            if (typeof item.annualDividend === 'number') s.funds[id].annualDividend = item.annualDividend * 10;
+            if (typeof item.annualDividend === 'number') s.funds[id].annualDividend = item.annualDividend;
           }
         }
         if (data.prices) {
@@ -1415,7 +1441,8 @@ function renderYieldTarget() {
     hasData = true;
 
     const price = state.prices[id] || 0;
-    const perShareDiv = annualDiv / 10;
+    // annualDividend 单位 = 每份年分红（元/份），直接使用，不能再除以 10
+    const perShareDiv = annualDiv;
     const currentYield = price > 0 ? (perShareDiv / price * 100) : null;
 
     html += '<tr>';
@@ -1535,7 +1562,7 @@ function renderAccount() {
     const floatProfit = (price - f.avgCost) * shares;
     const profitRate = f.avgCost && shares ? (floatProfit / (f.avgCost * shares) * 100) : 0;
     const cumYield = marketValue > 0 ? (stats.totalDividend / marketValue * 100) : 0;
-    const costYield = f.avgCost > 0 ? ((f.annualDividend / 10) / f.avgCost * 100) : 0;
+    const costYield = f.avgCost > 0 ? ((f.annualDividend || 0) / f.avgCost * 100) : 0;
     const realized = stats.realizedPNL + stats.totalDividend;
     totalFloatProfit += floatProfit;
 
@@ -2149,7 +2176,7 @@ function exportHoldingsCSV() {
     const stats = computeFundStats(id);
     const realized = stats.realizedPNL + stats.totalDividend;
     const cumYield = marketValue > 0 ? (stats.totalDividend / marketValue * 100).toFixed(2) + '%' : '0.00%';
-    const costYield = f.avgCost > 0 ? ((f.annualDividend / 10) / f.avgCost * 100).toFixed(2) + '%' : '0.00%';
+    const costYield = f.avgCost > 0 ? ((f.annualDividend || 0) / f.avgCost * 100).toFixed(2) + '%' : '0.00%';
     rows.push([id, f.name, f.shares.toFixed(2), f.avgCost.toFixed(3), price.toFixed(3), marketValue.toFixed(2), floatProfit.toFixed(2), realized.toFixed(2), cumYield, costYield]);
   }
   downloadCSV('hongli-holdings.csv', headers, rows);
@@ -2191,12 +2218,10 @@ document.getElementById('importFile').addEventListener('change', function(e) {
       }
       if (!confirm('导入将覆盖当前所有数据，确认继续？')) return;
 
-      if (!data.version || data.version < 4) {
-        migrateFundsFromOldVersion(data);
-      }
+      normalizeDividendUnits(data);
 
       state = {
-        version: 4,
+        version: DATA_VERSION,
         initialCapital: typeof data.initialCapital === 'number' ? data.initialCapital : 0,
         cash: data.cash,
         funds: mergeFunds(data.funds),
@@ -2626,8 +2651,8 @@ function openFundDetail(id) {
   const profit = fund.avgCost ? (price - fund.avgCost) * (fund.shares || 0) : 0;
   const stats = computeFundStats(id);
   const cumYield = marketValue > 0 ? (stats.totalDividend / marketValue * 100) : 0;
-  const currentYield = price > 0 ? ((fund.annualDividend / 10) / price * 100) : 0;
-  const costYield = fund.avgCost > 0 ? ((fund.annualDividend / 10) / fund.avgCost * 100) : 0;
+  const currentYield = price > 0 ? ((fund.annualDividend || 0) / price * 100) : 0;
+  const costYield = fund.avgCost > 0 ? ((fund.annualDividend || 0) / fund.avgCost * 100) : 0;
 
   const html = '<div class="modal-info-grid">' +
     '<div class="modal-info-item"><div class="label">当前价</div><div class="value">' + fmtPrice(price) + '</div></div>' +
